@@ -13,7 +13,7 @@ class ConfigStore(context: Context) {
     private val prefs = context.getSharedPreferences("nbt_relay_prefs", Context.MODE_PRIVATE)
 
     fun load(): RelayConfig = RelayConfig(
-        serverUrl = prefs.getString(KEY_URL, "") ?: "",
+        serverUrl = prefs.getString(KEY_URL, DEFAULT_SERVER_URL)?.ifBlank { DEFAULT_SERVER_URL } ?: DEFAULT_SERVER_URL,
         token = prefs.getString(KEY_TOKEN, "") ?: "",
         localPort = prefs.getInt(KEY_PORT, DEFAULT_PORT)
     )
@@ -27,6 +27,7 @@ class ConfigStore(context: Context) {
     }
 
     companion object {
+        const val DEFAULT_SERVER_URL = "wss://dam0n-lab.duckdns.org:8443"
         const val DEFAULT_PORT = 2222
         private const val KEY_URL = "server_url"
         private const val KEY_TOKEN = "server_token"
@@ -34,14 +35,14 @@ class ConfigStore(context: Context) {
 
         /**
          * Parses a pasted JSON config snippet like:
-         * {"url":"wss://relay.example.duckdns.org","token":"abc...","port":2222}
+         * {"url":"wss://dam0n-lab.duckdns.org:8443","token":"abc...","port":2222}
          */
         fun parseJsonSnippet(raw: String): RelayConfig? = try {
             val obj = JSONObject(raw.trim())
-            val url = obj.optString("url", obj.optString("server", "")).trim()
+            val url = obj.optString("url", obj.optString("server", "")).trim().ifBlank { DEFAULT_SERVER_URL }
             val token = obj.optString("token", "").trim()
             val port = obj.optInt("port", DEFAULT_PORT)
-            if (url.isEmpty() || token.isEmpty() || port !in 1..65535) null
+            if (token.isEmpty() || port !in 1..65535) null
             else RelayConfig(url, token, port)
         } catch (_: Exception) {
             null
