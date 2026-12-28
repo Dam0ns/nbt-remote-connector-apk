@@ -4,6 +4,7 @@ import android.Manifest
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.pm.PackageManager
+import android.graphics.Color
 import android.os.Build
 import android.os.Bundle
 import android.view.View
@@ -18,6 +19,7 @@ import com.nbtremote.connector.data.ConfigStore
 import com.nbtremote.connector.data.RelayConfig
 import com.nbtremote.connector.databinding.ActivityMainBinding
 import com.nbtremote.connector.net.LoopbackGuard
+import com.nbtremote.connector.net.NetworkSelector
 import com.nbtremote.connector.service.RelayForegroundService
 import com.nbtremote.connector.service.RelayStateHolder
 import com.nbtremote.connector.service.SessionPhase
@@ -25,7 +27,12 @@ import com.nbtremote.connector.tunnel.TunnelSession
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import okhttp3.Dns
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import okhttp3.OkHttpClient
+import okhttp3.Request
 import java.util.Locale
+import java.util.concurrent.TimeUnit
 
 class MainActivity : AppCompatActivity() {
     private lateinit var binding: ActivityMainBinding
@@ -56,6 +63,7 @@ class MainActivity : AppCompatActivity() {
 
         binding.btnPasteJson.setOnClickListener { pasteConfigFromClipboard() }
         binding.btnConnect.setOnClickListener { onConnectClicked() }
+        binding.btnTestRelay.setOnClickListener { onTestRelayClicked() }
         binding.btnDisconnect.setOnClickListener { RelayForegroundService.stop(this) }
 
         lifecycleScope.launch {
@@ -124,6 +132,75 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun onTestRelayClicked() {
+        val url = binding.inputServerUrl.text?.toString()?.trim().orEmpty()
+        if (!url.startsWith("wss://")) {
+            showTestResult(false, "Podaj adres serwera zaczynający się od wss://")
+            return
+        }
+
+        val httpBase = "https://" + url.removePrefix("wss://")
+        val parsed = httpBase.toHttpUrlOrNull()
+        if (parsed == null) {
+            showTestResult(false, "Nieprawidłowy adres URL: $url")
+            return
+        }
+        val healthUrl = parsed.newBuilder()
+            .encodedPath(parsed.encodedPath.trimEnd('/') + "/healthz")
+            .query(null)
+            .build()
+
+        binding.btnTestRelay.isEnabled = false
+        binding.textTestResult.visibility = View.VISIBLE
+        binding.textTestResult.setBackgroundColor(Color.parseColor("#E9ECEF"))
+        binding.textTestResult.setTextColor(Color.parseColor("#495057"))
+        binding.textTestResult.text = "Sprawdzanie ${healthUrl.host}:${healthUrl.port}…"
+
+        lifecycleScope.launch {
+            val (ok, msg) = withContext(Dispatchers.IO) {
+                val selector = NetworkSelector(this@MainActivity)
+                val netSel = selector.selectInternetNetwork()
+                try {
+                    val builder = OkHttpClient.Builder()
+                        .connectTimeout(8, TimeUnit.SECONDS)
+                        .readTimeout(8, TimeUnit.SECONDS)
+                    netSel.network?.let { net ->
+                        builder.socketFactory(net.socketFactory)
+                        builder.dns(Dns { host -> net.getAllByName(host).toList() })
+                    }
+                    val req = Request.Builder().url(healthUrl).get().build()
+                    val t0 = System.currentTimeMillis()
+                    builder.build().newCall(req).execute().use { resp ->
+                        val ms = System.currentTimeMillis() - t0
+                        if (resp.isSuccessful) {
+                            true to "OK — Relay odpowiada (HTTP ${resp.code}, ${ms} ms, sieć: ${netSel.label})"
+                        } else {
+                            false to "Serwer odpowiedział HTTP ${resp.code} (${ms} ms, sieć: ${netSel.label})"
+                        }
+                    }
+                } catch (e: Exception) {
+                    false to "Brak połączenia z Relay (${netSel.label}): ${e.javaClass.simpleName}: ${e.message ?: "timeout"}"
+                } finally {
+                    runCatching { netSel.release() }
+                }
+            }
+            binding.btnTestRelay.isEnabled = true
+            showTestResult(ok, msg)
+        }
+    }
+
+    private fun showTestResult(ok: Boolean, message: String) {
+        binding.textTestResult.visibility = View.VISIBLE
+        if (ok) {
+            binding.textTestResult.setBackgroundColor(Color.parseColor("#D1E7DD"))
+            binding.textTestResult.setTextColor(Color.parseColor("#0F5132"))
+        } else {
+            binding.textTestResult.setBackgroundColor(Color.parseColor("#F8D7DA"))
+            binding.textTestResult.setTextColor(Color.parseColor("#842029"))
+        }
+        binding.textTestResult.text = message
+    }
+
     private fun showError(message: String) {
         binding.textError.text = message
         binding.textError.visibility = View.VISIBLE
@@ -136,6 +213,7 @@ class MainActivity : AppCompatActivity() {
 
         binding.btnConnect.isEnabled = !active
         binding.btnConnect.visibility = if (active) View.GONE else View.VISIBLE
+        binding.btnTestRelay.visibility = if (active) View.GONE else View.VISIBLE
         binding.btnDisconnect.visibility = if (active) View.VISIBLE else View.GONE
 
         binding.inputServerUrl.isEnabled = !active
