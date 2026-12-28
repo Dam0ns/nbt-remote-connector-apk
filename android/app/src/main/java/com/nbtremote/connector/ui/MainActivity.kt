@@ -31,6 +31,7 @@ import okhttp3.Dns
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import java.net.InetAddress
 import java.util.Locale
 import java.util.concurrent.TimeUnit
 
@@ -166,7 +167,10 @@ class MainActivity : AppCompatActivity() {
                         .readTimeout(8, TimeUnit.SECONDS)
                     netSel.network?.let { net ->
                         builder.socketFactory(net.socketFactory)
-                        builder.dns(Dns { host -> net.getAllByName(host).toList() })
+                        builder.dns(object : Dns {
+                            override fun lookup(hostname: String): List<InetAddress> =
+                                net.getAllByName(hostname).toList()
+                        })
                     }
                     val req = Request.Builder().url(healthUrl).get().build()
                     val t0 = System.currentTimeMillis()
