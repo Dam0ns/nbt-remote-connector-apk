@@ -14,6 +14,7 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import okhttp3.Dns
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -24,6 +25,7 @@ import okio.ByteString
 import okio.ByteString.Companion.toByteString
 import org.json.JSONObject
 import java.io.IOException
+import java.net.InetAddress
 import java.net.Socket
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
@@ -60,7 +62,7 @@ class TunnelSession(
     fun start() {
         val wsUrl = buildPhoneWsUrl(config.serverUrl)
         if (wsUrl == null) {
-            finishWithError("Nieprawidłowy adres serwera (użyj wss://...)")
+            finishWithError("Nieprawidłowy adres serwera (tylko wss://...)")
             return
         }
 
@@ -73,6 +75,10 @@ class TunnelSession(
         // bypassing car Wi-Fi without internet. Loopback 127.0.0.1 is unaffected.
         networkSelection.network?.let { net ->
             clientBuilder.socketFactory(net.socketFactory)
+            // The name must be looked up on the same network: the car's Wi-Fi has no internet, so no DNS either.
+            clientBuilder.dns(object : Dns {
+                override fun lookup(hostname: String): List<InetAddress> = net.getAllByName(hostname).toList()
+            })
         }
 
         val request = Request.Builder()
@@ -188,12 +194,16 @@ class TunnelSession(
         }
 
         override fun onMessage(webSocket: WebSocket, bytes: ByteString) {
-            lastActivityMs.set(System.currentTimeMillis())
             val frame = try {
                 FrameProtocol.decode(bytes.toByteArray())
             } catch (e: Exception) {
                 finishWithError("Błąd protokołu: ${e.message}")
                 return
+            }
+
+            // PING and PONG only keep the link up. Counted as activity, they would hold a forgotten session open for ever.
+            if (frame.type != FrameProtocol.TYPE_PING && frame.type != FrameProtocol.TYPE_PONG) {
+                lastActivityMs.set(System.currentTimeMillis())
             }
 
             when (frame.type) {
@@ -326,6 +336,7 @@ class TunnelSession(
     private fun closeStream(ctx: StreamContext) {
         if (!ctx.closed.compareAndSet(false, true)) return
         streams.remove(ctx.id)
+        lastActivityMs.set(System.currentTimeMillis()) // the idle time starts when the last connection ends
         ctx.sendWindow.close()
         runCatching { ctx.socket.close() }
         updateActiveStreams()
@@ -356,14 +367,10 @@ class TunnelSession(
     }
 
     private fun buildPhoneWsUrl(rawUrl: String): String? {
-        val normalized = rawUrl.trim().let {
-            when {
-                it.startsWith("wss://") -> "https://" + it.removePrefix("wss://")
-                it.startsWith("ws://") -> "http://" + it.removePrefix("ws://")
-                else -> it
-            }
-        }
-        val parsed = normalized.toHttpUrlOrNull() ?: return null
+        // Only TLS: over ws:// the token would travel in the clear.
+        val trimmed = rawUrl.trim()
+        if (!trimmed.startsWith("wss://")) return null
+        val parsed = ("https://" + trimmed.removePrefix("wss://")).toHttpUrlOrNull() ?: return null
         val path = parsed.encodedPath.trimEnd('/') + "/ws/phone"
         return parsed.newBuilder().encodedPath(path).query(null).build().toString()
     }

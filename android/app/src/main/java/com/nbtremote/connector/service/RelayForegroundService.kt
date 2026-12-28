@@ -19,13 +19,17 @@ import com.nbtremote.connector.tunnel.TunnelSession
 import com.nbtremote.connector.ui.MainActivity
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
 class RelayForegroundService : Service() {
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var wakeLock: PowerManager.WakeLock? = null
+    private var wakeLockJob: Job? = null
     private var session: TunnelSession? = null
 
     override fun onCreate() {
@@ -134,18 +138,27 @@ class RelayForegroundService : Service() {
     }
 
     private fun acquireWakeLock() {
-        if (wakeLock?.isHeld == true) return
+        if (wakeLockJob?.isActive == true) return
         val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
-        wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "NbtRemote::TunnelWakeLock").apply {
+        val lock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "NbtRemote::TunnelWakeLock").apply {
             setReferenceCounted(false)
-            // Safety cap: 35 minutes (idle watchdog closes at 30 min)
-            acquire(35L * 60L * 1000L)
+            acquire(WAKE_LOCK_MS)
+        }
+        wakeLock = lock
+        // Renewed for as long as the session lasts, however long that is. If this process hangs, the lock runs out by itself.
+        wakeLockJob = serviceScope.launch {
+            while (isActive) {
+                delay(WAKE_LOCK_RENEW_MS)
+                synchronized(lock) { if (isActive) lock.acquire(WAKE_LOCK_MS) }
+            }
         }
     }
 
     private fun releaseWakeLock() {
-        runCatching {
-            if (wakeLock?.isHeld == true) wakeLock?.release()
+        wakeLockJob?.cancel()
+        wakeLockJob = null
+        wakeLock?.let { lock ->
+            synchronized(lock) { runCatching { if (lock.isHeld) lock.release() } }
         }
         wakeLock = null
     }
@@ -165,6 +178,8 @@ class RelayForegroundService : Service() {
 
         private const val CHANNEL_ID = "nbt_relay_channel"
         private const val NOTIFICATION_ID = 1001
+        private const val WAKE_LOCK_MS = 15L * 60L * 1000L
+        private const val WAKE_LOCK_RENEW_MS = 5L * 60L * 1000L
 
         fun start(context: Context, config: RelayConfig) {
             val intent = Intent(context, RelayForegroundService::class.java).apply {

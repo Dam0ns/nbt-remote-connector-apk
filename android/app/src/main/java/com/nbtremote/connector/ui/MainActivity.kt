@@ -90,8 +90,8 @@ class MainActivity : AppCompatActivity() {
         val portStr = binding.inputPort.text?.toString()?.trim().orEmpty()
         val port = portStr.toIntOrNull()
 
-        if (url.isEmpty() || (!url.startsWith("wss://") && !url.startsWith("ws://"))) {
-            showError("Podaj poprawny adres serwera zaczynający się od wss://")
+        if (!url.startsWith("wss://")) {
+            showError("Podaj adres serwera zaczynający się od wss:// (bez szyfrowania nie łączę).")
             return
         }
         if (token.isEmpty()) {
