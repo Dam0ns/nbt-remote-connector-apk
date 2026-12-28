@@ -1,0 +1,24 @@
+# Go binaries & test outputs
+relay/dist/
+relay/nbt-relay-server
+relay/nbt-relay-client.exe
+relay/nbt-mock-phone
+*.exe
+
+# Android / Gradle
+android/.gradle/
+android/build/
+android/app/build/
+android/local.properties
+android/*.iml
+android/.idea/
+*.keystore
+*.jks
+
+# Secrets
+.env
+relay/deploy/env
+
+# OS / Editor
+.DS_Store
+Thumbs.db

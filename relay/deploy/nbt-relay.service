@@ -1,0 +1,22 @@
+[Unit]
+Description=NBT Remote Connector Relay Server
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=nbtrelay
+Group=nbtrelay
+EnvironmentFile=/etc/nbt-relay/env
+ExecStart=/usr/local/bin/nbt-relay-server --listen ${NBT_RELAY_LISTEN} --trust-proxy=true
+Restart=on-failure
+RestartSec=3
+
+# Hardening
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target
