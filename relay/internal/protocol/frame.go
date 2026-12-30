@@ -38,6 +38,7 @@ const (
 	TypePing         byte = 0x06 // Both: keepalive (streamID = 0)
 	TypePong         byte = 0x07 // Both: keepalive reply (streamID = 0)
 	TypeEOF          byte = 0x08 // Both: half-close write side for streamID (empty payload)
+	TypeLogRequest   byte = 0x09 // PC -> Phone: request gzipped logs on streamID (payload: "aa" | "full" | "app")
 )
 
 // Close reasons (optional 1-byte payload of TypeClose).

@@ -18,6 +18,7 @@ import androidx.lifecycle.repeatOnLifecycle
 import com.nbtremote.connector.data.ConfigStore
 import com.nbtremote.connector.data.RelayConfig
 import com.nbtremote.connector.databinding.ActivityMainBinding
+import com.nbtremote.connector.log.LogCollector
 import com.nbtremote.connector.net.LoopbackGuard
 import com.nbtremote.connector.net.NetworkSelector
 import com.nbtremote.connector.service.RelayForegroundService
@@ -66,11 +67,29 @@ class MainActivity : AppCompatActivity() {
         binding.btnConnect.setOnClickListener { onConnectClicked() }
         binding.btnTestRelay.setOnClickListener { onTestRelayClicked() }
         binding.btnDisconnect.setOnClickListener { RelayForegroundService.stop(this) }
+        updateReadLogsStatus()
 
         lifecycleScope.launch {
             repeatOnLifecycle(Lifecycle.State.STARTED) {
                 RelayStateHolder.state.collect { render(it) }
             }
+        }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        updateReadLogsStatus()
+    }
+
+    private fun updateReadLogsStatus() {
+        val granted = LogCollector.hasReadLogsPermission(this)
+        if (granted) {
+            binding.textReadLogsStatus.setTextColor(Color.parseColor("#0F5132"))
+            binding.textReadLogsStatus.text = "Zdalne logi Android Auto (READ_LOGS): AKTYWNE"
+        } else {
+            binding.textReadLogsStatus.setTextColor(Color.parseColor("#664D03"))
+            binding.textReadLogsStatus.text =
+                "Zdalne logi AA (READ_LOGS): brak — nadaj raz przez ADB:\n${LogCollector.ADB_GRANT_COMMAND}"
         }
     }
 

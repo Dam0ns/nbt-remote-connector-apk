@@ -19,6 +19,7 @@ object FrameProtocol {
     const val TYPE_PING: Byte = 0x06
     const val TYPE_PONG: Byte = 0x07
     const val TYPE_EOF: Byte = 0x08
+    const val TYPE_LOG_REQUEST: Byte = 0x09
 
     const val CLOSE_NORMAL: Byte = 0x00
     const val CLOSE_LOOPBACK_REFUSED: Byte = 0x01

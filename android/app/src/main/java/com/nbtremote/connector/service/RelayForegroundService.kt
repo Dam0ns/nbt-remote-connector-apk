@@ -60,6 +60,7 @@ class RelayForegroundService : Service() {
                     val selector = NetworkSelector(this@RelayForegroundService)
                     val netSel = selector.selectInternetNetwork()
                     val tunnel = TunnelSession(
+                        appContext = applicationContext,
                         config = RelayConfig(url, token, port),
                         networkSelection = netSel,
                         onStatusChanged = { status -> updateNotification(status) },

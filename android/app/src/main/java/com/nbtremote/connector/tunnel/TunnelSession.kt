@@ -1,6 +1,8 @@
 package com.nbtremote.connector.tunnel
 
+import android.content.Context
 import com.nbtremote.connector.data.RelayConfig
+import com.nbtremote.connector.log.LogCollector
 import com.nbtremote.connector.net.LoopbackGuard
 import com.nbtremote.connector.net.NetworkSelector
 import com.nbtremote.connector.service.RelayStateHolder
@@ -33,6 +35,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 
 class TunnelSession(
+    private val appContext: Context,
     private val config: RelayConfig,
     private val networkSelection: NetworkSelector.Selection,
     private val onStatusChanged: (String) -> Unit,
@@ -52,7 +55,7 @@ class TunnelSession(
 
     private class StreamContext(
         val id: Int,
-        val socket: Socket,
+        val socket: Socket?,
         val sendWindow: SendWindow = SendWindow(FrameProtocol.DEFAULT_INITIAL_WINDOW),
         val localEof: AtomicBoolean = AtomicBoolean(false),
         val remoteEof: AtomicBoolean = AtomicBoolean(false),
@@ -162,6 +165,7 @@ class TunnelSession(
                 when (obj.optString("type")) {
                     "session" -> {
                         val code = obj.optString("code")
+                        LogCollector.log("Tunnel", "session issued code=${formatCode(code)} net=${networkSelection.label}")
                         RelayStateHolder.update {
                             it.copy(
                                 phase = SessionPhase.WAITING_FOR_PC,
@@ -172,6 +176,7 @@ class TunnelSession(
                         onStatusChanged("Kod: ${formatCode(code)} — oczekiwanie na PC")
                     }
                     "paired" -> {
+                        LogCollector.log("Tunnel", "paired with PC client")
                         RelayStateHolder.update {
                             it.copy(
                                 phase = SessionPhase.PAIRED,
@@ -214,15 +219,20 @@ class TunnelSession(
                 FrameProtocol.TYPE_OPEN -> {
                     scope.launch { openStream(webSocket, frame.streamId) }
                 }
+                FrameProtocol.TYPE_LOG_REQUEST -> {
+                    val mode = frame.payload.toString(Charsets.UTF_8)
+                    scope.launch { sendLogsStream(webSocket, frame.streamId, mode) }
+                }
                 FrameProtocol.TYPE_WINDOW_UPDATE -> {
                     val delta = runCatching { FrameProtocol.decodeInt(frame.payload) }.getOrNull() ?: return
                     streams[frame.streamId]?.sendWindow?.add(delta)
                 }
                 FrameProtocol.TYPE_DATA -> {
                     val stream = streams[frame.streamId] ?: return
+                    val sock = stream.socket ?: return
                     if (frame.payload.isNotEmpty()) {
                         try {
-                            val out = stream.socket.getOutputStream()
+                            val out = sock.getOutputStream()
                             out.write(frame.payload)
                             out.flush()
                             val down = bytesDown.addAndGet(frame.payload.size.toLong())
@@ -241,7 +251,7 @@ class TunnelSession(
                 }
                 FrameProtocol.TYPE_EOF -> {
                     val stream = streams[frame.streamId] ?: return
-                    runCatching { stream.socket.shutdownOutput() }
+                    stream.socket?.let { sock -> runCatching { sock.shutdownOutput() } }
                     stream.remoteEof.set(true)
                     if (stream.localEof.get()) {
                         webSocket.send(
@@ -333,12 +343,46 @@ class TunnelSession(
         }
     }
 
+    private fun sendLogsStream(ws: WebSocket, streamId: Int, mode: String) {
+        LogCollector.log("Logs", "PC requested logs (stream=#$streamId, mode=$mode)")
+        val ctx = StreamContext(streamId, socket = null)
+        streams[streamId] = ctx
+        try {
+            val gzBytes = LogCollector.collectGzipped(appContext, mode)
+            var offset = 0
+            while (scope.isActive && !ctx.closed.get() && offset < gzBytes.size) {
+                val remaining = gzBytes.size - offset
+                val maxChunk = minOf(remaining, FrameProtocol.MAX_DATA_PAYLOAD)
+                val allowed = ctx.sendWindow.acquire(maxChunk)
+                if (allowed <= 0) break
+                val payload = gzBytes.copyOfRange(offset, offset + allowed)
+                ws.send(FrameProtocol.encode(FrameProtocol.TYPE_DATA, streamId, payload).toByteString())
+                offset += allowed
+                val up = bytesUp.addAndGet(allowed.toLong())
+                updateTransferStats(up = up)
+            }
+            if (!ctx.closed.get()) {
+                ws.send(FrameProtocol.encode(FrameProtocol.TYPE_EOF, streamId).toByteString())
+                ctx.localEof.set(true)
+                ws.send(FrameProtocol.closeFrame(streamId, FrameProtocol.CLOSE_NORMAL).toByteString())
+            }
+            LogCollector.log("Logs", "sent ${gzBytes.size} B gzipped logs (stream=#$streamId)")
+        } catch (e: Exception) {
+            LogCollector.log("Logs", "failed to send logs: ${e.message}")
+            if (!ctx.closed.get()) {
+                ws.send(FrameProtocol.closeFrame(streamId, FrameProtocol.CLOSE_IO_ERROR).toByteString())
+            }
+        } finally {
+            closeStream(ctx)
+        }
+    }
+
     private fun closeStream(ctx: StreamContext) {
         if (!ctx.closed.compareAndSet(false, true)) return
         streams.remove(ctx.id)
         lastActivityMs.set(System.currentTimeMillis()) // the idle time starts when the last connection ends
         ctx.sendWindow.close()
-        runCatching { ctx.socket.close() }
+        runCatching { ctx.socket?.close() }
         updateActiveStreams()
     }
 

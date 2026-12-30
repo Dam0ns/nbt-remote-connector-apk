@@ -17,6 +17,7 @@ func main() {
 	token := flag.String("token", os.Getenv("NBT_RELAY_TOKEN"), "Shared secret Bearer token")
 	code := flag.String("code", "", "6-digit session code shown on the phone (e.g. 482-917)")
 	listen := flag.String("listen", "127.0.0.1:2223", "Local TCP listen address")
+	control := flag.String("control", "127.0.0.1:2224", "Local HTTP control address for /logs and /status (empty to disable)")
 	insecure := flag.Bool("insecure", false, "Skip TLS certificate verification (dev only)")
 	flag.Parse()
 
@@ -34,11 +35,12 @@ func main() {
 	defer stop()
 
 	c := client.New(client.Config{
-		ServerURL:  *serverURL,
-		Token:      *token,
-		Code:       *code,
-		ListenAddr: *listen,
-		Insecure:   *insecure,
+		ServerURL:   *serverURL,
+		Token:       *token,
+		Code:        *code,
+		ListenAddr:  *listen,
+		ControlAddr: *control,
+		Insecure:    *insecure,
 	})
 
 	if err := c.Run(ctx); err != nil && ctx.Err() == nil {

@@ -27,12 +27,13 @@ const (
 )
 
 type Config struct {
-	ServerURL  string // e.g. wss://relay.example.duckdns.org
-	Token      string
-	Code       string // 6 digits, dashes/spaces allowed
-	ListenAddr string // e.g. 127.0.0.1:2223
-	Insecure   bool   // skip TLS verification (dev only)
-	Logger     *log.Logger
+	ServerURL   string // e.g. wss://relay.example.duckdns.org
+	Token       string
+	Code        string // 6 digits, dashes/spaces allowed
+	ListenAddr  string // e.g. 127.0.0.1:2223
+	ControlAddr string // optional localhost HTTP endpoint for /logs and /status (e.g. 127.0.0.1:2224)
+	Insecure    bool   // skip TLS verification (dev only)
+	Logger      *log.Logger
 }
 
 type stream struct {
@@ -43,6 +44,8 @@ type stream struct {
 	sendWindow *protocol.SendWindow
 	openOK     chan uint32
 	openErr    chan error
+	onData     func([]byte) error
+	onDone     func(error)
 	localEOF   atomic.Bool
 	remoteEOF  atomic.Bool
 	closeOnce  sync.Once
@@ -154,7 +157,19 @@ func (c *Client) Run(ctx context.Context) error {
 	c.log.Printf("paired! forwarding %s -> phone NBTApps", ln.Addr().String())
 	c.log.Printf("connect with: ssh -p %d ... or point car-link to %s", ln.Addr().(*net.TCPAddr).Port, ln.Addr().String())
 
-	errCh := make(chan error, 3)
+	errCh := make(chan error, 4)
+
+	// Optional local HTTP control endpoint for pulling Android Auto / app logs.
+	if c.cfg.ControlAddr != "" {
+		ctrlSrv := c.startControlServer(c.cfg.ControlAddr)
+		if ctrlSrv != nil {
+			defer func() {
+				shutdownCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+				defer cancel()
+				_ = ctrlSrv.Shutdown(shutdownCtx)
+			}()
+		}
+	}
 
 	// Accept loop.
 	go func() {
@@ -342,7 +357,13 @@ func (c *Client) readLoop(rawConn *websocket.Conn) error {
 				continue
 			}
 			if len(f.Payload) > 0 {
-				if _, err := s.conn.Write(f.Payload); err != nil {
+				if s.onData != nil {
+					if err := s.onData(f.Payload); err != nil {
+						_ = c.ws.WriteFrame(protocol.NewCloseFrame(f.StreamID, protocol.CloseReasonIOError), wsWriteTimeout)
+						c.closeStreamWithErr(s, err)
+						continue
+					}
+				} else if _, err := s.conn.Write(f.Payload); err != nil {
 					_ = c.ws.WriteFrame(protocol.NewCloseFrame(f.StreamID, protocol.CloseReasonIOError), wsWriteTimeout)
 					c.closeStream(s)
 					continue
@@ -356,6 +377,12 @@ func (c *Client) readLoop(rawConn *websocket.Conn) error {
 			}
 		case protocol.TypeEOF:
 			if s := c.getStream(f.StreamID); s != nil {
+				if s.onData != nil {
+					s.remoteEOF.Store(true)
+					_ = c.ws.WriteFrame(protocol.NewCloseFrame(f.StreamID, protocol.CloseReasonNormal), wsWriteTimeout)
+					c.closeStreamWithErr(s, nil)
+					continue
+				}
 				if tc, ok := s.conn.(*net.TCPConn); ok {
 					_ = tc.CloseWrite()
 				}
@@ -371,13 +398,15 @@ func (c *Client) readLoop(rawConn *websocket.Conn) error {
 				continue
 			}
 			reason := protocol.CloseReason(f.Payload)
+			var closeErr error
 			if reason != protocol.CloseReasonNormal {
+				closeErr = fmt.Errorf("remote closed stream (reason=%d)", reason)
 				select {
-				case s.openErr <- fmt.Errorf("remote closed stream (reason=%d)", reason):
+				case s.openErr <- closeErr:
 				default:
 				}
 			}
-			c.closeStream(s)
+			c.closeStreamWithErr(s, closeErr)
 		}
 	}
 }
@@ -395,13 +424,133 @@ func (c *Client) removeStream(id uint32) {
 }
 
 func (c *Client) closeStream(s *stream) {
+	c.closeStreamWithErr(s, nil)
+}
+
+func (c *Client) closeStreamWithErr(s *stream, err error) {
 	s.closeOnce.Do(func() {
 		if s.sendWindow != nil {
 			s.sendWindow.Close()
 		}
+		if s.onDone != nil {
+			s.onDone(err)
+		}
 		s.cancel()
-		_ = s.conn.Close()
+		if s.conn != nil {
+			_ = s.conn.Close()
+		}
 	})
+}
+
+func (c *Client) startControlServer(addr string) *http.Server {
+	mux := http.NewServeMux()
+	mux.HandleFunc("/status", func(w http.ResponseWriter, r *http.Request) {
+		up, down := c.Stats()
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"paired":     true,
+			"listen":     c.listener.Addr().String(),
+			"bytes_up":   up,
+			"bytes_down": down,
+		})
+	})
+	mux.HandleFunc("/logs", c.handlePullLogs)
+
+	ln, err := net.Listen("tcp", addr)
+	if err != nil {
+		c.log.Printf("warning: control endpoint %s unavailable: %v", addr, err)
+		return nil
+	}
+	srv := &http.Server{Handler: mux}
+	c.log.Printf("control endpoint ready: http://%s/logs?mode=aa (modes: aa, full, app)", ln.Addr().String())
+	go func() {
+		if err := srv.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			c.log.Printf("control server error: %v", err)
+		}
+	}()
+	return srv
+}
+
+func (c *Client) handlePullLogs(w http.ResponseWriter, r *http.Request) {
+	mode := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("mode")))
+	if mode != "full" && mode != "app" {
+		mode = "aa"
+	}
+
+	id := c.nextID.Add(1)
+	sctx, scancel := context.WithTimeout(r.Context(), 60*time.Second)
+	doneCh := make(chan error, 1)
+	flusher, canFlush := w.(http.Flusher)
+	headerSent := false
+
+	filename := fmt.Sprintf("nbt-logs-%s-%s.txt.gz", mode, time.Now().Format("20060102-150405"))
+	s := &stream{
+		id:      id,
+		ctx:     sctx,
+		cancel:  scancel,
+		openOK:  make(chan uint32, 1),
+		openErr: make(chan error, 1),
+		onData: func(b []byte) error {
+			if !headerSent {
+				w.Header().Set("Content-Type", "application/gzip")
+				w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s"`, filename))
+				headerSent = true
+			}
+			if _, err := w.Write(b); err != nil {
+				return err
+			}
+			if canFlush {
+				flusher.Flush()
+			}
+			return nil
+		},
+		onDone: func(err error) {
+			select {
+			case doneCh <- err:
+			default:
+			}
+		},
+	}
+
+	c.mu.Lock()
+	c.streams[id] = s
+	c.mu.Unlock()
+	defer func() {
+		c.removeStream(id)
+		c.closeStream(s)
+	}()
+
+	c.log.Printf("requesting logs from phone (stream #%d, mode=%s)...", id, mode)
+	if err := c.ws.WriteFrame(protocol.Frame{
+		Type:     protocol.TypeLogRequest,
+		StreamID: id,
+		Payload:  []byte(mode),
+	}, wsWriteTimeout); err != nil {
+		http.Error(w, "failed to send log request: "+err.Error(), http.StatusBadGateway)
+		return
+	}
+
+	select {
+	case err := <-doneCh:
+		if err != nil && !headerSent {
+			http.Error(w, "phone failed to collect logs: "+err.Error(), http.StatusBadGateway)
+			return
+		}
+		if err != nil {
+			c.log.Printf("log stream #%d ended with error: %v", id, err)
+			return
+		}
+		if !headerSent {
+			w.Header().Set("Content-Type", "application/gzip")
+			w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s"`, filename))
+		}
+		c.log.Printf("log stream #%d completed (%s)", id, filename)
+	case <-sctx.Done():
+		_ = c.ws.WriteFrame(protocol.NewCloseFrame(id, protocol.CloseReasonIOError), wsWriteTimeout)
+		if !headerSent {
+			http.Error(w, "timed out waiting for logs from phone", http.StatusGatewayTimeout)
+		}
+	}
 }
 
 func (c *Client) shutdownAllStreams() {

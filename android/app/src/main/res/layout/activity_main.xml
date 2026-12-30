@@ -201,5 +201,12 @@
             android:text="Połączenia lokalne idą wyłącznie na 127.0.0.1:&lt;port&gt;. Auto-rozłączenie po 30 min bezczynności."
             android:textSize="12sp" />
 
+        <TextView
+            android:id="@+id/textReadLogsStatus"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="8dp"
+            android:textSize="12sp" />
+
     </LinearLayout>
 </ScrollView>
