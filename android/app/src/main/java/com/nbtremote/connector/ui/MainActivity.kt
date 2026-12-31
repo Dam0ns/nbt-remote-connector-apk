@@ -82,15 +82,24 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun updateReadLogsStatus() {
-        val granted = LogCollector.hasReadLogsPermission(this)
-        if (granted) {
-            binding.textReadLogsStatus.setTextColor(Color.parseColor("#0F5132"))
-            binding.textReadLogsStatus.text = "Zdalne logi Android Auto (READ_LOGS): AKTYWNE"
-        } else {
-            binding.textReadLogsStatus.setTextColor(Color.parseColor("#664D03"))
-            binding.textReadLogsStatus.text =
-                "Zdalne logi AA (READ_LOGS): brak — nadaj raz przez ADB:\n${LogCollector.ADB_GRANT_COMMAND}"
+        val hasLogs = LogCollector.hasReadLogsPermission(this)
+        val hasDump = LogCollector.hasDumpPermission(this)
+        val snaps = LogCollector.listSnapshots(this).size
+        val lines = buildList {
+            if (hasLogs && hasDump) {
+                add("Logi (READ_LOGS + DUMP): AKTYWNE (nagrywanie 2h podczas sesji)")
+            } else {
+                add("READ_LOGS: ${if (hasLogs) "OK" else "BRAK"} | DUMP: ${if (hasDump) "OK" else "BRAK"}")
+                if (!hasLogs) add(LogCollector.ADB_GRANT_READ_LOGS)
+                if (!hasDump) add(LogCollector.ADB_GRANT_DUMP)
+                add("Jeśli nowszy Android blokuje logi, obejściem jest Shizuku.")
+            }
+            if (snaps > 0) add("Zapisane zrzuty po zerwaniu: $snaps")
         }
+        binding.textReadLogsStatus.setTextColor(
+            Color.parseColor(if (hasLogs && hasDump) "#0F5132" else "#664D03")
+        )
+        binding.textReadLogsStatus.text = lines.joinToString("\n")
     }
 
     private fun pasteConfigFromClipboard() {

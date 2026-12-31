@@ -462,7 +462,7 @@ func (c *Client) startControlServer(addr string) *http.Server {
 		return nil
 	}
 	srv := &http.Server{Handler: mux}
-	c.log.Printf("control endpoint ready: http://%s/logs?mode=aa (modes: aa, full, app)", ln.Addr().String())
+	c.log.Printf("control endpoint ready: http://%s/logs?mode=full (modes: full, history, snapshots, aa, app)", ln.Addr().String())
 	go func() {
 		if err := srv.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			c.log.Printf("control server error: %v", err)
@@ -473,8 +473,10 @@ func (c *Client) startControlServer(addr string) *http.Server {
 
 func (c *Client) handlePullLogs(w http.ResponseWriter, r *http.Request) {
 	mode := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("mode")))
-	if mode != "full" && mode != "app" {
-		mode = "aa"
+	switch mode {
+	case "aa", "app", "history", "snapshots", "full":
+	default:
+		mode = "full"
 	}
 
 	id := c.nextID.Add(1)

@@ -14,6 +14,7 @@ import android.os.PowerManager
 import androidx.core.app.NotificationCompat
 import com.nbtremote.connector.R
 import com.nbtremote.connector.data.RelayConfig
+import com.nbtremote.connector.log.LogRecorder
 import com.nbtremote.connector.net.NetworkSelector
 import com.nbtremote.connector.tunnel.TunnelSession
 import com.nbtremote.connector.ui.MainActivity
@@ -31,6 +32,7 @@ class RelayForegroundService : Service() {
     private var wakeLock: PowerManager.WakeLock? = null
     private var wakeLockJob: Job? = null
     private var session: TunnelSession? = null
+    private var logRecorder: LogRecorder? = null
 
     override fun onCreate() {
         super.onCreate()
@@ -55,6 +57,11 @@ class RelayForegroundService : Service() {
                 startForegroundSafe("Łączenie z serwerem…")
                 acquireWakeLock()
 
+                if (logRecorder == null) {
+                    logRecorder = LogRecorder(applicationContext)
+                }
+                logRecorder?.start()
+
                 session?.stop()
                 serviceScope.launch {
                     val selector = NetworkSelector(this@RelayForegroundService)
@@ -75,6 +82,8 @@ class RelayForegroundService : Service() {
     }
 
     override fun onDestroy() {
+        logRecorder?.stop()
+        logRecorder = null
         session?.stop()
         session = null
         releaseWakeLock()
@@ -165,6 +174,7 @@ class RelayForegroundService : Service() {
     }
 
     private fun stopSelfClean() {
+        logRecorder?.stop()
         releaseWakeLock()
         stopForeground(STOP_FOREGROUND_REMOVE)
         stopSelf()

@@ -9,9 +9,12 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
-    <!-- Optional: granted once via adb shell pm grant com.nbtremote.connector android.permission.READ_LOGS -->
+    <!-- Optional: granted once via adb shell pm grant (READ_LOGS for logcat, DUMP for dumpsys AA/Wi-Fi/BT) -->
     <uses-permission
         android:name="android.permission.READ_LOGS"
+        tools:ignore="ProtectedPermissions" />
+    <uses-permission
+        android:name="android.permission.DUMP"
         tools:ignore="ProtectedPermissions" />
 
     <application

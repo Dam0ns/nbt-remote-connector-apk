@@ -273,11 +273,15 @@ class TunnelSession(
                 429 -> "Zbyt wiele prób (429). Spróbuj za chwilę."
                 else -> t.message ?: "Utacono połączenie z serwerem."
             }
+            LogCollector.log("Tunnel", "failure: $detail")
+            Thread { LogCollector.saveDropSnapshot(appContext, "ws_failure_${response?.code ?: "net"}") }.start()
             finishWithError(detail)
         }
 
         override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
             if (!closed.get()) {
+                LogCollector.log("Tunnel", "closed unexpectedly code=$code reason=$reason")
+                Thread { LogCollector.saveDropSnapshot(appContext, "ws_closed_$code") }.start()
                 stop("Sesja zakończona przez drugą stronę")
             }
         }
